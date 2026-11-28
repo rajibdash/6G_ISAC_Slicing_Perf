@@ -35,22 +35,23 @@ Instead of traditional, hard-partitioned resource allocation, 6G ISAC slicing op
 ```
 
 ## Overview of ISAC trigger
-To get an overview of DCI Trigger ISAC. need to verify with 38.212 spec.
+To get an overview of DCI Trigger ISAC. need to verify with TS 38.212 spec.
 
-```
-[ Step 1: RRC Pre-Configuration ]
+```text
+
+[Step 1: RRC Pre-Configuration]
   gNB defines SRS-ResourceSet for Sensing (Comb type, Symbol mapping 3, 7, 11)
   Mapped to "Aperiodic Trigger State 01" via Radio Resource Control (RRC)
               │
               ▼
-[ Step 2: PDCCH Dynamic Triggering ]
+[Step 2: PDCCH Dynamic Triggering]
   gNB transmits DCI Format 0_1 on CC0
   ├── CIF: Points to CC1
   ├── TDRA: Allocates PUSCH for symbols 0-2, 4-6, 8-10, 12-13
   └── SRS Request: Sets bits to "01" (Fires the sensing burst)
               │
               ▼
-[ Step 3: Slot Execution (The Grid) ]
+[Step 3: Slot Execution (The Grid)]
   UE transmits standard data on scheduled PUSCH symbols.
   At symbols 3, 7, and 11, the UE instantly switches to high-power 
   wideband ISAC waveform transmission across CC1 for target illumination.
@@ -120,8 +121,6 @@ Choosing the right physical layer (L1) waveform is critical for managing high-mo
 | **DFT-s-OFDM** | High spectral efficiency, native 5G compatibility. | Moderate; prone to range-Doppler coupling ambiguities. | Low; suffers from Inter-Carrier Interference (ICI) under high mobility. | Low | Low: Utilizes standard low-complexity FFT/IFFT processing pipelines. |
 | **OTFS (Delay-Doppler)** | High; converts time-varying channels into time-invariant structures. | Exceptionally high range and velocity resolution. | Full resilience; cleanly maps directly to physical coordinate geometries. | High (Requires Symplectic Finite Fourier Transforms) | High: Requires complex Symplectic Finite Fourier Transforms (SFFT) and advanced equalizers. |
 
-
-
 ---
 
 ## 4. End-to-End Resource Simulation Script (draft) - WIP
@@ -129,6 +128,7 @@ The following draft complete, executable Python script simulates the power shari
 incorporating cross-slice alignment bonuses (SAC alignment bonus and CAS fusion gain).
 
 ```python
+
 import numpy as np
 
 def simulate_isac_tradeoff(rho, P_max_dbm=46.0, B_hz=100e6, N0_dbm_hz=-174.0):
