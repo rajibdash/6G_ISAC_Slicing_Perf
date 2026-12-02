@@ -21,13 +21,17 @@ class Simulation:
     # We consider that sensors follow the same distribution as BSs
     def gen_sensor_pos_random(self, no_warning=False):
         cell_area = np.pi*self.data["CELL_RANGE"]**2
-        n_sensors = np.ceil(np.random.poisson(self.data["SENSOR_DENSITY"]*cell_area, (self.data["REALIZATIONS"],)))
+        n_sensors = np.random.poisson(
+            self.data["SENSOR_DENSITY"]*cell_area,
+            (self.data["REALIZATIONS"],),
+        )
         if np.any(n_sensors == 0):
             if not no_warning:
-                print("Warning: Some realizations have zero sensors. Consider increasing the sensor density. Adding 1 sensor to them...")
-            n_sensors[n_sensors == 0] = 1
-        max_n_sensors = int(np.max(n_sensors))
-        self.data["sensor_range"] = np.random.uniform(10, self.data["CELL_RANGE"], (self.data["REALIZATIONS"], max_n_sensors))
+                print("Warning: Some realizations have zero sensors due to the Poisson point process.")
+        max_n_sensors = max(1, int(np.max(n_sensors)))
+        self.data["sensor_range"] = self.data["CELL_RANGE"] * np.sqrt(
+            np.random.uniform(0, 1, (self.data["REALIZATIONS"], max_n_sensors))
+        )
         self.data["sensor_angle"] = np.random.uniform(0, 2*np.pi, (self.data["REALIZATIONS"], max_n_sensors))
         self.data["sensor_x"] = self.data["sensor_range"] * np.cos(self.data["sensor_angle"])
         self.data["sensor_y"] = self.data["sensor_range"] * np.sin(self.data["sensor_angle"])
@@ -40,24 +44,35 @@ class Simulation:
     # UEs (and, in our case, targets) positions are generated as a homogeneous Poisson Point Process
     def gen_vehicle_pos(self, no_warning=False):
         cell_area = np.pi*self.data["CELL_RANGE"]**2
-        n_ues = np.ceil(np.random.poisson(self.data["UE_DENSITY"]*cell_area, (self.data["REALIZATIONS"],)))
-        n_targets = np.ceil(np.random.poisson(self.data["TARGET_DENSITY"]*cell_area, (self.data["REALIZATIONS"],)))
+        n_ues = np.random.poisson(
+            self.data["UE_DENSITY"]*cell_area,
+            (self.data["REALIZATIONS"],),
+        )
+        n_targets = np.random.poisson(
+            self.data["TARGET_DENSITY"]*cell_area,
+            (self.data["REALIZATIONS"],),
+        )
         if np.any(n_ues == 0) and self.data["UE_DENSITY"] > 0:
             if not no_warning:
-                print("Warning: Some realizations have zero UEs. Consider increasing the UE density. Adding 1 UE to them...")
-            n_ues[n_ues == 0] = 1
+                print("Warning: Some realizations have zero UEs due to the Poisson point process.")
         if np.any(n_targets == 0) and self.data["TARGET_DENSITY"] > 0:
             if not no_warning:
-                print("Warning: Some realizations have zero targets. Consider increasing the target density. Adding 1 target to them...")
-            n_targets[n_targets == 0] = 1
+                print("Warning: Some realizations have zero targets due to the Poisson point process.")
         max_n_ues = int(np.max(n_ues))
         max_n_targets = int(np.max(n_targets))
-        self.data["vehicle_range"] =  np.random.uniform(10, self.data["CELL_RANGE"], (self.data["REALIZATIONS"], max_n_ues + max_n_targets))
-        self.data["vehicle_angle"] = np.random.uniform(0, 2*np.pi, (self.data["REALIZATIONS"], max_n_ues + max_n_targets))
+        max_n_vehicles = max(1, max_n_ues + max_n_targets)
+        self.data["vehicle_range"] = self.data["CELL_RANGE"] * np.sqrt(
+            np.random.uniform(0, 1, (self.data["REALIZATIONS"], max_n_vehicles))
+        )
+        self.data["vehicle_angle"] = np.random.uniform(
+            0,
+            2*np.pi,
+            (self.data["REALIZATIONS"], max_n_vehicles),
+        )
         self.data["vehicle_x"] = self.data["vehicle_range"] * np.cos(self.data["vehicle_angle"])
         self.data["vehicle_y"] = self.data["vehicle_range"] * np.sin(self.data["vehicle_angle"])
 
-        idx = np.arange(max_n_ues + max_n_targets)
+        idx = np.arange(max_n_vehicles)
         self.data["ue_mask"] = idx < n_ues[:, np.newaxis]
         self.data["target_mask"] = (idx >= n_ues[:, np.newaxis]) & (idx < (n_ues + n_targets)[:, np.newaxis])
         self.data["vehicle_mask"] = self.data["ue_mask"] | self.data["target_mask"]
@@ -96,13 +111,17 @@ class Simulation:
     def dec_beam_allocation_vehicles_full(self):
         beams_slots_per_sector = self.data["N_BEAMS_PER_SECTOR"]*self.data["SLOTS_PER_FRAME"]
         # Defining the sector of each vehicle
-        sector_boresights = np.linspace(0, 2*np.pi, self.data["N_SECTORS"], endpoint=False) + np.deg2rad(30) # Adding an offset to match 3GPP TR 38.901, Table 7.8-1
+        sector_boresights = np.asarray(self.data["BS_BORESIGHTS"])
         vehicle_sector_angle_diff = self.data["vehicle_angle"][:, :, np.newaxis] - sector_boresights[np.newaxis, np.newaxis, :]
         vehicle_in_sector = np.abs(np.mod(vehicle_sector_angle_diff + np.pi, 2*np.pi) - np.pi) < self.data["sector_angle_aperture"]/2 # Shape: [realization, vehicle, sector]
         vehicle_in_sector = vehicle_in_sector & (self.data["vehicle_mask"][:, :, np.newaxis]) # Only considering the vehicles that exist in each realization
-        # Number of available beam slots, assuming each vehicle needs to receive at least 1 beam slot in a frame
-        available_beam_slots = beams_slots_per_sector - vehicle_in_sector.sum(axis=1) # Shape: [realization, sector]
-        if np.any(available_beam_slots < 0):
+        # Give each vehicle its required base slot before distributing the remaining slots.
+        beam_assignment = vehicle_in_sector.astype(float)
+        available_beam_slots = np.maximum(
+            beams_slots_per_sector - vehicle_in_sector.sum(axis=1),
+            0,
+        ) # Shape: [realization, sector]
+        if np.any(beams_slots_per_sector - vehicle_in_sector.sum(axis=1) < 0):
             print("Warning: Some sectors have more vehicles than available beams slots. Consider decreasing the vehicle density.")
         vehicles_per_sector = np.sum(self.data["vehicle_mask"][:, :, np.newaxis] & vehicle_in_sector, axis=1) # Shape: [realization, sector]
         beams_per_vehicle = np.floor( # Shape: [realization, sector]
@@ -114,8 +133,11 @@ class Simulation:
             )
         )
         max_beams_per_target = self.data["COHERENCE_INTERVAL_DURATION"] // (self.data["OFDM_SYMBOLS_PER_SLOT"])
-        beams_per_target = np.minimum(beams_per_vehicle, max_beams_per_target)
-        beam_assignment = beams_per_target[:, np.newaxis, :] * (self.data["target_mask"][:, :, np.newaxis] & vehicle_in_sector)
+        target_extra_beams = np.minimum(beams_per_vehicle, max_beams_per_target - 1)
+        beam_assignment += (
+            target_extra_beams[:, np.newaxis, :]
+            * (self.data["target_mask"][:, :, np.newaxis] & vehicle_in_sector)
+        )
         remaining_beams = beams_slots_per_sector - beam_assignment.sum(axis=1) # Shape: [realization, sector]
         ues_per_sector = np.sum(self.data["ue_mask"][:, :, np.newaxis] & vehicle_in_sector, axis=1) # Shape: [realization, sector]
         beams_per_ue = np.floor( # Shape: [realization, sector]
@@ -136,7 +158,10 @@ class Simulation:
         # Reducing the beam assignment to the shape [realization, vehicle]
         beam_assignment = np.sum(beam_assignment, axis=2) # Shape: [realization, vehicle]
         # Clipping the maximum number of slots for a vehicle to guarantee it does not have multiple beams in the same slot
-        self.data["vehicle_beam_allocation"] = np.minimum(beam_assignment, self.data["SLOTS_PER_FRAME"])
+        self.data["vehicle_beam_allocation"] = np.minimum(
+            beam_assignment,
+            self.data["SLOTS_PER_FRAME"],
+        ).astype(int)
     
     def dec_beam_allocation_sensors_orthogonal(self):
         max_beam_slot_per_sensor = self.data["SLOTS_PER_FRAME"]
@@ -181,7 +206,15 @@ class Simulation:
         self.data["vehicle_sensing_band"] = target_sensing_bandwidth + ue_sensing_bandwidth
         self.data["vehicle_comm_band"] = ue_comm*self.data["PRB_SIZE_HZ"]*self.data["ue_mask"][..., np.newaxis]
         self.data["sensor_uplink_band"] = uplink*self.data["PRB_SIZE_HZ"]*self.data["sensor_mask"][..., np.newaxis]
-        self.data["sens_portions"] = target/self.data["N_PRBS"]
+        total_dl_prbs = self.data["N_PRBS"] - uplink
+        self.data["sens_portions"] = np.atleast_1d(
+            target/total_dl_prbs
+            if total_dl_prbs > 0
+            else 0
+        )
+        self.data["downlink_sensing_band"] = np.atleast_1d(
+            max(target, ue_sens) * self.data["PRB_SIZE_HZ"]
+        )
 
     def dec_bandwidth_allocation_orthogonal_split_equal(
         self,
@@ -192,7 +225,13 @@ class Simulation:
         uplink_prbs = np.array([a[1] for a in alloc_decisions])
         self.data["total_dl_prbs"] = self.data["N_PRBS"] - uplink_prbs
         
-        dl_comm_prbs = self.data["total_dl_prbs"] * (1 - self.data["sens_portions"])
+        sensing_prbs = np.round(
+            self.data["total_dl_prbs"] * self.data["sens_portions"]
+        )
+        self.data["downlink_sensing_band"] = (
+            sensing_prbs * self.data["PRB_SIZE_HZ"]
+        )
+        dl_comm_prbs = self.data["total_dl_prbs"] - sensing_prbs
 
         interfering_ues = ( # Shape: [realization, vehicle, vehicle]
             self.data["interfering_vehicles_mat"]
@@ -231,10 +270,10 @@ class Simulation:
                 & self.data["target_mask"][:, :, np.newaxis]
                 & self.data["ue_mask"][:, np.newaxis, :]
             )
-            non_interfering_targets = self.data["target_mask"] & (np.sum(interfering_targets, axis=2) == 1) # Shape: [realization, vehicle]
+            non_interfering_targets = self.data["target_mask"] & (np.sum(interfering_targets, axis=2) == 0) # Shape: [realization, vehicle]
             
             self.data["vehicle_sensing_band"] = (
-                np.round(self.data["total_dl_prbs"] * self.data["sens_portions"])
+                sensing_prbs
                 * self.data["PRB_SIZE_HZ"]
                 * self.data["vehicle_mask"][..., np.newaxis]
                 * (1 - non_interfering_targets[..., np.newaxis])
@@ -302,11 +341,15 @@ class Simulation:
             self.data["vehicle_angle"][:, :, np.newaxis]
             - self.data["vehicle_angle"][:, np.newaxis, :]
         )
+        angle_diffs = np.minimum(angle_diffs, 2*np.pi - angle_diffs)
         # Matrix indicating pairs of vehicles with possibly overlapping beams (according to angles)
         self.data["interfering_vehicles_mat"] = (
             (
                 angle_diffs
-                < self.data["vehicle_half_beamwidth"][:, :, np.newaxis]
+                < (
+                    self.data["vehicle_half_beamwidth"][:, :, np.newaxis]
+                    + self.data["vehicle_half_beamwidth"][:, np.newaxis, :]
+                )
             )
             & self.data["vehicle_mask"][:, np.newaxis, :]
             & self.data["vehicle_mask"][:, :, np.newaxis]
@@ -318,11 +361,15 @@ class Simulation:
             self.data["sensor_angle"][:, :, np.newaxis]
             - self.data["sensor_angle"][:, np.newaxis, :]
         )
+        angle_diffs = np.minimum(angle_diffs, 2*np.pi - angle_diffs)
         # Matrix indicating pairs of sensors with possibly overlapping beams (according to angles)
         self.data["interfering_sensors_mat"] = (
             (
                 angle_diffs
-                < self.data["sensor_half_beamwidth"][:, :, np.newaxis]
+                < (
+                    self.data["sensor_half_beamwidth"][:, :, np.newaxis]
+                    + self.data["sensor_half_beamwidth"][:, np.newaxis, :]
+                )
             )
             & self.data["sensor_mask"][:, np.newaxis, :]
             & self.data["sensor_mask"][:, :, np.newaxis]
@@ -551,8 +598,13 @@ class Simulation:
                 *(self.data["N_SENSOR_ANTENNA_ELEMENTS"]**2 - 1)
             )
         )
-        angle_error = np.nan_to_num(angle_error, nan=np.inf)
-        self.data["vehicle_angle_error_mat"] = np.clip(angle_error, 0, np.pi)
+        angle_error = np.nan_to_num(
+            angle_error,
+            nan=np.inf,
+            posinf=np.inf,
+            neginf=np.inf,
+        )
+        self.data["vehicle_angle_error_mat"] = angle_error
 
     
     # Distance from estimated position to true position, relative to the sensor tracking the UE or target
@@ -567,15 +619,22 @@ class Simulation:
                 )
             )
         )
-        pos_error = np.nan_to_num(pos_error, nan=np.inf)
-        self.data["vehicle_position_error_mat"] = np.clip(pos_error, 0, self.data["CELL_RANGE"])
+        pos_error = np.nan_to_num(
+            pos_error,
+            nan=np.inf,
+            posinf=np.inf,
+            neginf=np.inf,
+        )
+        self.data["vehicle_position_error_mat"] = pos_error
 
     # ----------------------------------------------
     # BEAMFORMING
     # ----------------------------------------------
 
     # From Effects of SNR-Dependent Beam Alignment Errors on Millimeter-Wave Cellular Networks, Muhammad Saad Zia et al.
-    def _peak_beamforming_gain(self, azimuth):
+    def _peak_beamforming_gain(self, azimuth, n_elements=None):
+        if n_elements is None:
+            n_elements = self.data["N_ANTENNA_ELEMENTS"]
         peak_gain_elem_db = (
             self.data["MAX_ANTENNA_ELEMENT_GAIN_DB"]
             - np.minimum(
@@ -586,7 +645,7 @@ class Simulation:
                 self.data["FRONT_TO_BACK_RATIO_DB"]
             )
         )
-        return self.data["N_ANTENNA_ELEMENTS"] * db2lin(peak_gain_elem_db)
+        return n_elements * db2lin(peak_gain_elem_db)
     
     def der_vehicle_peak_beam_gain(self): 
         self.data["vehicle_peak_beam_gain"] = self._peak_beamforming_gain(self.data["vehicle_sector_angle"])
@@ -595,10 +654,16 @@ class Simulation:
         self.data["sensor_bs_peak_beam_gain"] = self._peak_beamforming_gain(self.data["sensor_sector_angle"])
     
     def der_bs_sensor_peak_beam_gain(self):
-        self.data["bs_sensor_peak_beam_gain"] = self._peak_beamforming_gain(self.data["bs_sensor_angle"])
+        self.data["bs_sensor_peak_beam_gain"] = self._peak_beamforming_gain(
+            self.data["bs_sensor_angle"],
+            self.data["N_SENSOR_ANTENNA_ELEMENTS"],
+        )
 
     def der_vehicle_sensor_peak_beam_gain_mat(self):
-        self.data["vehicle_sensor_peak_beam_gain_mat"] = self._peak_beamforming_gain(self.data["vehicle_sensor_angle_mat"])
+        self.data["vehicle_sensor_peak_beam_gain_mat"] = self._peak_beamforming_gain(
+            self.data["vehicle_sensor_angle_mat"],
+            self.data["N_SENSOR_ANTENNA_ELEMENTS"],
+        )
 
     # From Effects of SNR-Dependent Beam Alignment Errors on Millimeter-Wave Cellular Networks, Muhammad Saad Zia et al.
     def der_sidelobe_gain(self):
@@ -632,9 +697,17 @@ class Simulation:
     
     # From TR 38.901, Table 7.3-1 and Effects of SNR-Dependent Beam Alignment Errors on Millimeter-Wave Cellular Networks, Muhammad Saad Zia et al.    
     def der_vehicle_beamforming_gain_mat(self):
-        use_sidelobe = self.data["vehicle_angle_error_mat"] > self.data["vehicle_half_beamwidth"][..., np.newaxis, np.newaxis]
-        bs_angle_error = np.arctan(self.data["vehicle_position_error_mat"]/self.data["vehicle_range"][..., np.newaxis, np.newaxis])
-        self.data["vehicle_gain_degradation_db_mat"] = -3*(2*bs_angle_error/self.data["vehicle_half_beamwidth"][..., np.newaxis, np.newaxis])**2
+        bs_angle_error = np.arctan2(
+            self.data["vehicle_position_error_mat"],
+            self.data["vehicle_range"][..., np.newaxis, np.newaxis],
+        )
+        use_sidelobe = (
+            bs_angle_error
+            > self.data["vehicle_half_beamwidth"][..., np.newaxis, np.newaxis]
+        )
+        self.data["vehicle_gain_degradation_db_mat"] = (
+            -3 * (2*bs_angle_error/self.data["broadside_hpbw"])**2
+        )
         self.data["vehicle_beamforming_gain_mat"] = use_sidelobe*self.data["sidelobe_gain"] + (1-use_sidelobe) * self.data["vehicle_peak_beam_gain"][..., np.newaxis, np.newaxis] * db2lin(self.data["vehicle_gain_degradation_db_mat"])
 
     # ----------------------------------------------
@@ -643,16 +716,26 @@ class Simulation:
 
     # From A Novel Joint Angle-Range-Velocity Estimation Method for MIMO-OFDM ISAC Systems
     def der_range_resolution(self):
+        sensing_bandwidth = np.asarray(
+            self.data["downlink_sensing_band"],
+            dtype=float,
+        )
         self.data["range_resolution"] = np.divide( # [alloc_decision]
             SPEED_OF_LIGHT,
-            (2*self.data["sens_portions"]*self.data["BANDWIDTH_HZ"]),
-            where=self.data["sens_portions"] > 0,
-            out=np.full_like(self.data["sens_portions"], np.inf)
+            2*sensing_bandwidth,
+            where=sensing_bandwidth > 0,
+            out=np.full_like(sensing_bandwidth, np.inf),
         )
     
     # From A Novel Joint Angle-Range-Velocity Estimation Method for MIMO-OFDM ISAC Systems
     def der_angular_resolution(self):
-        self.data["angular_resolution"] = self.data["WAVELENGTH"] / (self.data["N_SENSOR_ANTENNA_ELEMENTS"] * self.data["ANTENNA_SPACING"])
+        self.data["angular_resolution"] = (
+            self.data["WAVELENGTH"]
+            / (
+                self.data["N_SENSOR_ANTENNA_ELEMENTS"]
+                * self.data["SENSOR_ANTENNA_SPACING"]
+            )
+        )
 
     # From Fundamentals of Radar Signal Processing, 3rd edition, Mark A. Richards
     # Adapted to calculate the area, not the volume, and to directly use the angle resolution instead of the main lobe beamwidth 
@@ -742,9 +825,18 @@ class Simulation:
             * self.data["sensor_fading"]
         )
 
-    def _comm_snr(self, tx_gain, rx_gain, comm_pl, noise_power):
+    def _comm_snr(
+        self,
+        tx_gain,
+        rx_gain,
+        comm_pl,
+        noise_power,
+        tx_power_db=None,
+    ):
+        if tx_power_db is None:
+            tx_power_db = self.data["BS_BEAM_POWER_DB"]
         return (
-            db2lin(self.data["BS_BEAM_POWER_DB"])
+            db2lin(tx_power_db)
             * tx_gain
             * rx_gain
             / comm_pl
@@ -769,11 +861,11 @@ class Simulation:
 
     def der_sensor_comm_snr(self):
         self.data["sensor_comm_snr"] = self._comm_snr(
-            # db2lin(self.data["SENSOR_GAIN_DB"]),
             self.data["bs_sensor_peak_beam_gain"][..., np.newaxis], # Gain from sensor -> BS
             self.data["sensor_bs_peak_beam_gain"][..., np.newaxis], # Gain from BS -> sensor
             self.data["sensor_comm_pl"][..., np.newaxis],
-            self.data["sensor_comm_noise_power"] # Shape: [realization, sensor, alloc_decision]
+            self.data["sensor_comm_noise_power"], # Shape: [realization, sensor, alloc_decision]
+            self.data["SENSOR_POWER_DB"],
         )
 
     # ----------------------------------------------
@@ -815,16 +907,22 @@ class Simulation:
         )*self.data["ue_mask"][..., np.newaxis, np.newaxis]
     
     def der_vehicle_sensing_slad_mat(self):
-        self.data["vehicle_sensing_slad_mat"] = (
+        sensing_slad = (
             np.maximum(
-                self.data["vehicle_position_error_mat"] - self.data["REQ_POSITION_ERROR"],
-                0
+                self.data["vehicle_position_error_mat"]
+                - self.data["REQ_POSITION_ERROR"],
+                0,
             )
             / (
                 self.data["CELL_RANGE"]
                 - self.data["REQ_POSITION_ERROR"]
             )
-        ) * self.data["target_mask"][..., np.newaxis, np.newaxis]
+        )
+        self.data["vehicle_sensing_slad_mat"] = np.where(
+            self.data["target_mask"][..., np.newaxis, np.newaxis],
+            sensing_slad,
+            0,
+        )
     
     def der_comm_sla_satisfied_mat(self):
         self.data["comm_sla_satisfied_mat"] = (
@@ -924,9 +1022,17 @@ class Simulation:
         self.data["sensor_demand_satisfied"] = self.data["sensor_comm_thr"] >= self.data["sensor_demand"]
     
     def der_sensor_demand_satisfaction_ratio(self, no_sensor_demand_warning = False):
+        n_sensors = np.sum(self.data["sensor_mask"], axis=1)[..., np.newaxis]
+        satisfied_sensors = np.sum(
+            self.data["sensor_demand_satisfied"]
+            * self.data["sensor_mask"][..., np.newaxis],
+            axis=1,
+        )
         self.data["sensor_demand_satisfaction_ratio"] = np.divide(
-            np.sum(self.data["sensor_demand_satisfied"]*self.data["sensor_mask"][...,np.newaxis], axis=1),
-            np.sum(self.data["sensor_mask"], axis=1)[..., np.newaxis]
+            satisfied_sensors,
+            n_sensors,
+            out=np.ones_like(satisfied_sensors, dtype=float),
+            where=n_sensors > 0,
         )
         if not no_sensor_demand_warning and np.any(self.data["sensor_demand_satisfaction_ratio"] < 1):
             print(f"Warning: Some sensors have unsatisfied demand. Consider increasing the sensor uplink bandwidth. Current sensor density: {self.data['SENSOR_DENSITY']*1e6:.0f} sensors/km^2")
@@ -992,16 +1098,26 @@ class Simulation:
     
     def der_mean_target_position_estimation_error(self): # Shape: [realization, alloc_decision]
         n_targets = np.sum(self.data["target_mask"][..., np.newaxis], axis=1)
-        total_error = np.sum(self.data["vehicle_position_error"]*self.data["target_mask"][..., np.newaxis], axis=1)
+        target_errors = np.where(
+            self.data["target_mask"][..., np.newaxis],
+            self.data["vehicle_position_error"],
+            0,
+        )
+        total_error = np.sum(target_errors, axis=1)
         mean_target_position_estimation_error_all_resolved = np.divide(
             total_error,
             n_targets,
             out=np.zeros_like(total_error, dtype=float),
             where=n_targets > 0,
         )
+        resolved_error = np.where(
+            self.data["sensing_capacity"] > 0,
+            mean_target_position_estimation_error_all_resolved,
+            0,
+        )
         self.data["mean_target_position_estimation_error"] = (
-            mean_target_position_estimation_error_all_resolved * self.data["sensing_capacity"]
-            + self.data["CELL_RANGE"] * (1-self.data["sensing_capacity"]) # The unresolved targets are assumed to have the worst-case position estimation error, which is the cell range
+            resolved_error * self.data["sensing_capacity"]
+            + self.data["CELL_RANGE"] * (1-self.data["sensing_capacity"])
         )
     
     def der_mean_ue_comm_thr(self): # Shape: [realization, alloc_decision]
