@@ -1,3 +1,10 @@
+#!/usr/bin/env python3
+
+"""
+Author: Rajib Dash
+Description: Channel setting params/values
+"""
+
 import numpy as np
 from scipy.constants import speed_of_light as SPEED_OF_LIGHT
 from copy import copy
