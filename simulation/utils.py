@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+
+""" Author: Rajib Dash """
+
+# Some utility methods
+
 import numpy as np
 
 def db2lin(db):
