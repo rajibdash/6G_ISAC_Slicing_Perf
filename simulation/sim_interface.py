@@ -1,3 +1,7 @@
+#!/usr/bin/env python3
+
+""" Author: Rajib Dash """
+
 import numpy as np
 
 from .sim_class import Simulation
