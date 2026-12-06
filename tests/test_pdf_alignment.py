@@ -1,3 +1,7 @@
+#!/usr/bin/env python3
+
+""" Author: Rajib Dash """
+
 import json
 import unittest
 from copy import copy
