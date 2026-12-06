@@ -1,3 +1,8 @@
+#!/usr/bin/env python3
+
+"""
+Author: Rajib Dash
+"""
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, BoundaryNorm
 import numpy as np
